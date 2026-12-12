@@ -1,0 +1,447 @@
+import os
+import threading
+import time
+from kivy.app import App
+from kivy.uix.screenmanager import ScreenManager, Screen
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.scrollview import ScrollView
+from kivy.uix.label import Label
+from kivy.uix.button import Button
+from kivy.uix.textinput import TextInput
+from kivy.uix.gridlayout import GridLayout
+from kivy.core.audio import SoundLoader
+from kivy.clock import Clock
+from kivy.graphics import Color, Rectangle
+from kivy.metrics import dp
+
+# ============================================================
+#  استيراد مكتبات الصوت مع بدائل احتياطية
+# ============================================================
+try:
+    from gtts import gTTS
+    TTS_AVAILABLE = True
+except ImportError:
+    TTS_AVAILABLE = False
+
+# ============================================================
+#  إعداد مجلد التخزين الصوتي
+# ============================================================
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+AUDIO_DIR = os.path.join(BASE_DIR, "audio_cache")
+os.makedirs(AUDIO_DIR, exist_ok=True)
+_audio_lock = threading.Lock()
+_current_sound = None
+
+
+def play_tts(text, lang="en"):
+    """توليد الصوت إن لم يكن موجودًا وتشغيله في خيط منفصل."""
+    if not TTS_AVAILABLE:
+        print("gTTS غير مثبتة.")
+        return
+
+    def _worker():
+        global _current_sound
+        try:
+            safe_name = "".join(c if c.isalnum() else "_" for c in text)[:60]
+            filename = os.path.join(AUDIO_DIR, f"{lang}_{safe_name}.mp3")
+            if not os.path.exists(filename):
+                tts = gTTS(text=text, lang=lang, slow=False)
+                tts.save(filename)
+
+            with _audio_lock:
+                # إيقاف الصوت السابق
+                if _current_sound:
+                    try:
+                        _current_sound.stop()
+                    except Exception:
+                        pass
+                # تحميل وتشغيل الجديد
+                sound = SoundLoader.load(filename)
+                if sound:
+                    _current_sound = sound
+                    sound.play()
+        except Exception as e:
+            print("خطأ في الصوت:", e)
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+# ============================================================
+#  القاموس الكامل — (word, example, arabic)
+# ============================================================
+VOCAB = [
+    ("hello", "Hello there! What brings you to this part of town?", "مرحبا هناك! ما الذي أتى بك إلى هذا الجزء من المدينة؟"),
+    ("goodbye", "Goodbye, see you later.", "وداعًا، أراك لاحقًا."),
+    ("hi", "Hi, would you like to join us for lunch?", "مرحبًا, هل ترغب في الانضمام إلينا لتناول الغداء؟"),
+    ("bye", "I see you later, bye!", "أراك لاحقًا، وداعًا!"),
+    ("good morning", "Good morning! What are your plans for today?", "صباح الخير! ما هي خططك لهذا اليوم؟"),
+    ("good afternoon", "Good afternoon, the weather is perfect for a walk.", "مساء الخير، الطقس مثالي للنزهة."),
+    ("good evening", "Good evening! What is your favorite evening activity?", "مساء الخير! ما هو نشاطك المسائي المفضل؟"),
+    ("good night", "Good night! Sleep well and sweet dreams.", "تصبح على خير! نم جيدًا وأحلامًا سعيدة."),
+    ("thank you", "Thank you for your kind words, they made my day.", "شكرا لكلماتك اللطيفة، لقد أبهجت يومي."),
+    ("thanks", "Thanks, I'm so lucky to have you.", "شكرا، أنا محظوظ جدًا لأنني أملكك."),
+    ("please", "Please close the door.", "من فضلك أغلق الباب."),
+    ("OK", "OK, we can have pasta for dinner tonight.", "حسنًا، يمكننا تناول المعكرونة على العشاء الليلة."),
+    ("yes", "Yes, it is my favorite color.", "نعم، إنه لوني المفضل."),
+    ("no", "Is he coming with us? --- No, he is staying home.", "هل هو قادم معنا؟ --- لا، هو يبقى في المنزل."),
+    ("sorry", "Sorry, they can't join us for dinner.", "آسف، لا يمكنهم الانضمام إلينا لتناول العشاء."),
+    ("welcome", "Welcome, Thank you for choosing our restaurant.", "مرحبًا، شكرًا لاختيارك مطعمنا."),
+    ("man", "The man in the blue shirt is my neighbor.", "الرجل ذو القميص الأزرق هو جاري."),
+    ("woman", "The woman at the library helped me find a book.", "المرأة في المكتبة ساعدتني في العثور على كتاب."),
+]
+
+
+# ============================================================
+#  أدوات مساعدة للواجهة
+# ============================================================
+def make_button(text, on_press, bg=(0.12, 0.23, 0.54, 1), font_size=dp(16), height=dp(50)):
+    btn = Button(
+        text=text,
+        size_hint=(1, None),
+        height=height,
+        background_normal='',
+        background_color=bg,
+        font_size=font_size,
+        color=(1, 1, 1, 1),
+        bold=True,
+    )
+    btn.bind(on_press=on_press)
+    return btn
+
+
+def make_card():
+    """إطار أبيض يشبه البطاقة."""
+    box = BoxLayout(
+        orientation='vertical',
+        padding=dp(16),
+        spacing=dp(10),
+        size_hint=(1, None),
+    )
+    with box.canvas.before:
+        Color(1, 1, 1, 1)  # أبيض
+        box.bg_rect = Rectangle(pos=box.pos, size=box.size)
+    box.bind(pos=lambda b, v: setattr(b.bg_rect, 'pos', v))
+    box.bind(size=lambda b, v: setattr(b.bg_rect, 'size', v))
+    return box
+
+
+# ============================================================
+#  شاشة الترحيب
+# ============================================================
+class WelcomeScreen(Screen):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        root = BoxLayout(orientation='vertical', padding=dp(20), spacing=dp(20))
+        with root.canvas.before:
+            Color(0.94, 0.96, 0.98, 1)
+            root.bg_rect = Rectangle(pos=root.pos, size=root.size)
+        root.bind(pos=lambda b, v: setattr(b.bg_rect, 'pos', v))
+        root.bind(size=lambda b, v: setattr(b.bg_rect, 'size', v))
+
+        # شريط علوي
+        header = BoxLayout(orientation='vertical', size_hint=(1, None), height=dp(140))
+        with header.canvas.before:
+            Color(0.12, 0.23, 0.54, 1)
+            header.bg_rect = Rectangle(pos=header.pos, size=header.size)
+        header.bind(pos=lambda b, v: setattr(b.bg_rect, 'pos', v))
+        header.bind(size=lambda b, v: setattr(b.bg_rect, 'size', v))
+
+        title = Label(
+            text="📚 برنامج تحفيظ\nكلمات الإنجليزية - A1",
+            font_size=dp(24), bold=True, color=(1, 1, 1, 1),
+            halign='center', valign='middle'
+        )
+        title.bind(size=title.setter('text_size'))
+        header.add_widget(title)
+        root.add_widget(header)
+
+        # كارت المعلومات
+        info = make_card()
+        info.height = dp(220)
+        steps_title = Label(
+            text="كيف تستخدم البرنامج؟",
+            font_size=dp(18), bold=True, color=(0.12, 0.23, 0.54, 1),
+            size_hint=(1, None), height=dp(40)
+        )
+        info.add_widget(steps_title)
+        steps = [
+            "1️⃣  اختر كلمة من القائمة.",
+            "2️⃣  شاهد معناها بالعربية.",
+            "3️⃣  اضغط 🔊 لسماع النطق الصحيح.",
+            "4️⃣  استمع إلى جملة توضيحية بالإنجليزية.",
+            "5️⃣  استخدم زر تابع أو إلى الخلف.",
+        ]
+        for s in steps:
+            info.add_widget(Label(
+                text=s, font_size=dp(14), color=(0.1, 0.1, 0.1, 1),
+                size_hint=(1, None), height=dp(30), halign='right'
+            ))
+        root.add_widget(info)
+
+        # عدّاد الكلمات
+        root.add_widget(Label(
+            text=f"📖 عدد الكلمات المتاحة: {len(VOCAB)}",
+            font_size=dp(14), color=(0.3, 0.3, 0.3, 1),
+            size_hint=(1, None), height=dp(30)
+        ))
+
+        # أزرار
+        start_btn = make_button("🎯 ابدأ الآن", self.go_to_list, bg=(0.15, 0.39, 0.85, 1))
+        root.add_widget(start_btn)
+
+        exit_btn = make_button("خروج", App.get_running_app().stop, bg=(0.42, 0.45, 0.49, 1), height=dp(45))
+        root.add_widget(exit_btn)
+
+        self.add_widget(root)
+
+    def go_to_list(self, *args):
+        self.manager.current = 'list'
+
+
+# ============================================================
+#  شاشة قائمة الكلمات
+# ============================================================
+class ListScreen(Screen):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        root = BoxLayout(orientation='vertical', padding=dp(10), spacing=dp(10))
+        with root.canvas.before:
+            Color(0.94, 0.96, 0.98, 1)
+            root.bg_rect = Rectangle(pos=root.pos, size=root.size)
+        root.bind(pos=lambda b, v: setattr(b.bg_rect, 'pos', v))
+        root.bind(size=lambda b, v: setattr(b.bg_rect, 'size', v))
+
+        # شريط علوي
+        top = BoxLayout(size_hint=(1, None), height=dp(60), spacing=dp(10))
+        with top.canvas.before:
+            Color(0.12, 0.23, 0.54, 1)
+            top.bg_rect = Rectangle(pos=top.pos, size=top.size)
+        top.bind(pos=lambda b, v: setattr(b.bg_rect, 'pos', v))
+        top.bind(size=lambda b, v: setattr(b.bg_rect, 'size', v))
+
+        home_btn = Button(
+            text="🏠", size_hint=(None, 1), width=dp(60),
+            background_normal='', background_color=(0.12, 0.23, 0.54, 1),
+            font_size=dp(20)
+        )
+        home_btn.bind(on_press=lambda x: setattr(self.manager, 'current', 'welcome'))
+        top.add_widget(home_btn)
+
+        top.add_widget(Label(
+            text="اختر كلمة من القائمة", font_size=dp(18), bold=True,
+            color=(1, 1, 1, 1), halign='right'
+        ))
+        root.add_widget(top)
+
+        # بحث
+        search_box = BoxLayout(size_hint=(1, None), height=dp(50), spacing=dp(10))
+        search_box.add_widget(Label(
+            text="🔍", font_size=dp(18), size_hint=(None, 1), width=dp(40),
+            color=(0.1, 0.1, 0.1, 1)
+        ))
+        self.search_input = TextInput(
+            multiline=False, font_size=dp(16), size_hint=(1, 1),
+            hint_text="اكتب للبحث..."
+        )
+        self.search_input.bind(text=self.on_search)
+        search_box.add_widget(self.search_input)
+        root.add_widget(search_box)
+
+        # قائمة قابلة للتمرير
+        scroll = ScrollView(size_hint=(1, 1))
+        self.words_layout = GridLayout(cols=1, spacing=dp(5), size_hint_y=None)
+        self.words_layout.bind(minimum_height=self.words_layout.setter('height'))
+        scroll.add_widget(self.words_layout)
+        root.add_widget(scroll)
+
+        # شريط سفلي
+        nav = BoxLayout(size_hint=(1, None), height=dp(60), spacing=dp(10))
+        back_btn = make_button("◀ إلى الخلف", self.go_back, bg=(0.42, 0.45, 0.49, 1), height=dp(50))
+        nav.add_widget(back_btn)
+        root.add_widget(nav)
+
+        self.add_widget(root)
+        self.populate_list()
+
+    def on_search(self, instance, value):
+        self.populate_list(value)
+
+    def populate_list(self, query=""):
+        self.words_layout.clear_widgets()
+        q = query.lower().strip()
+        for i, (word, _, _) in enumerate(VOCAB):
+            if q in word.lower():
+                btn = Button(
+                    text=word, size_hint=(1, None), height=dp(50),
+                    background_normal='', background_color=(1, 1, 1, 1),
+                    color=(0.1, 0.1, 0.1, 1), font_size=dp(16),
+                    halign='right'
+                )
+                btn.bind(on_press=lambda x, idx=i: self.open_word(idx))
+                self.words_layout.add_widget(btn)
+
+    def open_word(self, index):
+        word_screen = self.manager.get_screen('word')
+        word_screen.load_word(index)
+        self.manager.current = 'word'
+
+    def go_back(self, *args):
+        self.manager.current = 'welcome'
+
+
+# ============================================================
+#  شاشة الكلمة
+# ============================================================
+class WordScreen(Screen):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.current_index = 0
+
+        root = BoxLayout(orientation='vertical', padding=dp(10), spacing=dp(10))
+        with root.canvas.before:
+            Color(0.94, 0.96, 0.98, 1)
+            root.bg_rect = Rectangle(pos=root.pos, size=root.size)
+        root.bind(pos=lambda b, v: setattr(b.bg_rect, 'pos', v))
+        root.bind(size=lambda b, v: setattr(b.bg_rect, 'size', v))
+
+        # شريط علوي
+        top = BoxLayout(size_hint=(1, None), height=dp(60), spacing=dp(10))
+        with top.canvas.before:
+            Color(0.12, 0.23, 0.54, 1)
+            top.bg_rect = Rectangle(pos=top.pos, size=top.size)
+        top.bind(pos=lambda b, v: setattr(b.bg_rect, 'pos', v))
+        top.bind(size=lambda b, v: setattr(b.bg_rect, 'size', v))
+
+        back_btn = Button(
+            text="◀", size_hint=(None, 1), width=dp(50),
+            background_normal='', background_color=(0.12, 0.23, 0.54, 1),
+            font_size=dp(18)
+        )
+        back_btn.bind(on_press=self.go_back)
+        top.add_widget(back_btn)
+
+        home_btn = Button(
+            text="🏠", size_hint=(None, 1), width=dp(50),
+            background_normal='', background_color=(0.12, 0.23, 0.54, 1),
+            font_size=dp(18)
+        )
+        home_btn.bind(on_press=lambda x: setattr(self.manager, 'current', 'welcome'))
+        top.add_widget(home_btn)
+
+        self.counter_label = Label(
+            text="", font_size=dp(14), color=(0.8, 0.85, 0.95, 1),
+            halign='right'
+        )
+        top.add_widget(self.counter_label)
+        root.add_widget(top)
+
+        # محتوى قابل للتمرير
+        scroll = ScrollView(size_hint=(1, 1))
+        content = BoxLayout(orientation='vertical', spacing=dp(15), size_hint_y=None)
+        content.bind(minimum_height=content.setter('height'))
+
+        # كارت الكلمة
+        word_card = make_card()
+        word_card.height = dp(180)
+        word_card.add_widget(Label(
+            text="الكلمة", font_size=dp(13), color=(0.3, 0.3, 0.3, 1),
+            size_hint=(1, None), height=dp(25)
+        ))
+        self.word_label = Label(
+            text="", font_size=dp(32), bold=True, color=(0.12, 0.23, 0.54, 1),
+            size_hint=(1, None), height=dp(70)
+        )
+        word_card.add_widget(self.word_label)
+        self.listen_word_btn = make_button(
+            "🔊 استمع إلى الكلمة",
+            lambda x: play_tts(VOCAB[self.current_index][0], "en"),
+            bg=(0.09, 0.64, 0.29, 1), height=dp(50)
+        )
+        word_card.add_widget(self.listen_word_btn)
+        content.add_widget(word_card)
+
+        # كارت الترجمة
+        ar_card = make_card()
+        ar_card.height = dp(180)
+        ar_card.add_widget(Label(
+            text="🇸🇦 المعنى بالعربية", font_size=dp(14), bold=True,
+            color=(0.3, 0.3, 0.3, 1), size_hint=(1, None), height=dp(30)
+        ))
+        self.ar_label = Label(
+            text="", font_size=dp(16), color=(0.1, 0.1, 0.1, 1),
+            halign='right', valign='top'
+        )
+        self.ar_label.bind(size=self.ar_label.setter('text_size'))
+        ar_card.add_widget(self.ar_label)
+        content.add_widget(ar_card)
+
+        # كارت الجملة
+        ex_card = make_card()
+        ex_card.height = dp(220)
+        ex_card.add_widget(Label(
+            text="📝 جملة توضيحية بالإنجليزية", font_size=dp(14), bold=True,
+            color=(0.3, 0.3, 0.3, 1), size_hint=(1, None), height=dp(30)
+        ))
+        self.ex_label = Label(
+            text="", font_size=dp(14), color=(0.15, 0.15, 0.15, 1),
+            halign='center', valign='middle'
+        )
+        self.ex_label.bind(size=self.ex_label.setter('text_size'))
+        ex_card.add_widget(self.ex_label)
+        self.listen_ex_btn = make_button(
+            "🔊 استمع إلى الجملة",
+            lambda x: play_tts(VOCAB[self.current_index][1], "en"),
+            bg=(0.09, 0.64, 0.29, 1), height=dp(50)
+        )
+        ex_card.add_widget(self.listen_ex_btn)
+        content.add_widget(ex_card)
+
+        scroll.add_widget(content)
+        root.add_widget(scroll)
+
+        # شريط سفلي
+        nav = BoxLayout(size_hint=(1, None), height=dp(60), spacing=dp(10))
+        back_btn2 = make_button("◀ إلى الخلف", self.go_back, bg=(0.42, 0.45, 0.49, 1), height=dp(50))
+        nav.add_widget(back_btn2)
+        next_btn = make_button("تابع ▶", self.go_next, bg=(0.15, 0.39, 0.85, 1), height=dp(50))
+        nav.add_widget(next_btn)
+        root.add_widget(nav)
+
+        self.add_widget(root)
+
+    def load_word(self, index):
+        self.current_index = index
+        word, example, translation = VOCAB[index]
+        self.word_label.text = word
+        self.ar_label.text = translation
+        self.ex_label.text = example
+        self.counter_label.text = f"الكلمة {index + 1} من {len(VOCAB)}"
+        # تشغيل تلقائي
+        Clock.schedule_once(lambda dt: play_tts(word, "en"), 0.3)
+
+    def go_back(self, *args):
+        if self.current_index > 0:
+            self.load_word(self.current_index - 1)
+        else:
+            self.manager.current = 'list'
+
+    def go_next(self, *args):
+        next_idx = (self.current_index + 1) % len(VOCAB)
+        self.load_word(next_idx)
+
+
+# ============================================================
+#  التطبيق
+# ============================================================
+class VocabApp(App):
+    def build(self):
+        self.title = "تحفيظ كلمات الإنجليزية - A1"
+        sm = ScreenManager()
+        sm.add_widget(WelcomeScreen(name='welcome'))
+        sm.add_widget(ListScreen(name='list'))
+        sm.add_widget(WordScreen(name='word'))
+        return sm
+
+
+if __name__ == "__main__":
+    VocabApp().run()
